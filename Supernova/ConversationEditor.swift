@@ -9,12 +9,6 @@ final class ConversationEditor {
     typealias Responder =
         @MainActor (CreateModelResponseQuery, (String) -> Void, (Int) -> Void) async throws -> Void
 
-    enum Failure: Error, Equatable {
-        case missingAPIKey
-        case interrupted
-        case requestFailed
-    }
-
     private struct RenderedTurn {
         let turn: ConversationTurn
         let reply: AttributedString
@@ -26,7 +20,7 @@ final class ConversationEditor {
     private(set) var followsReplyAtEnd = true
     private(set) var lastContextUsage: ContextWindowUsage?
     var retryRequest: Int?
-    var failure: Failure?
+    var failure: ReplyFailure?
 
     private var committedText = AttributedString()
     private var turns: [RenderedTurn] = []
@@ -61,7 +55,8 @@ final class ConversationEditor {
                     position: user.position,
                     prompt: user.text,
                     reply: message.text,
-                    status: message.replyStatus
+                    status: message.replyStatus,
+                    failure: message.replyFailure
                 )
                 turns.append(RenderedTurn(turn: turn, reply: MarkdownReply.render(turn.reply)))
                 prompt = nil
@@ -184,7 +179,7 @@ final class ConversationEditor {
             var reply = ""
             var formattedReply = AttributedString()
             var imageAttachments: [MarkdownImage: AttributedString] = [:]
-            var requestFailure: Failure?
+            var requestFailure: ReplyFailure?
             var usage: ContextWindowUsage?
             do {
                 try Task.checkCancellation()
@@ -207,7 +202,7 @@ final class ConversationEditor {
                     usage = ContextWindowUsage(model: model, totalTokens: totalTokens)
                 })
             } catch {
-                requestFailure = error as? Failure ?? .requestFailed
+                requestFailure = ReplyFailure(classifying: error)
             }
 
             if requestFailure == .missingAPIKey, !Task.isCancelled {
@@ -220,13 +215,16 @@ final class ConversationEditor {
             let receivedReply = reply.contains { !$0.isWhitespace }
             if Task.isCancelled {
                 turn.status = .stopped
-            } else if requestFailure == .interrupted || (requestFailure != nil && receivedReply) {
+            } else if requestFailure == .interrupted || requestFailure == .outputLimit
+                || (requestFailure != nil && receivedReply)
+            {
                 turn.status = .interrupted
             } else if requestFailure != nil || !receivedReply {
                 turn.status = .failed
             } else {
                 turn.status = .completed
             }
+            turn.failure = Task.isCancelled ? nil : requestFailure
             if receivedReply {
                 turn.reply = reply
             }
@@ -265,6 +263,7 @@ final class ConversationEditor {
                 let position = item.turn.position
                 let statusView = ReplyStatusView(
                     status: item.turn.status,
+                    failure: item.turn.failure,
                     isRetryDisabled: { [weak self] in self?.isResponding != false },
                     retry: { [weak self] in self?.retryRequest = position }
                 )
@@ -280,9 +279,14 @@ final class ConversationEditor {
         onDelta: (String) -> Void,
         onUsage: (Int) -> Void
     ) async throws {
-        guard let key = try await OpenAIKeyStore.shared.load(), !key.isEmpty
-        else {
-            throw Failure.missingAPIKey
+        let savedKey: String?
+        do {
+            savedKey = try await OpenAIKeyStore.shared.load()
+        } catch {
+            throw ReplyFailure.keychainUnavailable
+        }
+        guard let key = savedKey, !key.isEmpty else {
+            throw ReplyFailure.missingAPIKey
         }
         try Task.checkCancellation()
 
@@ -310,17 +314,18 @@ final class ConversationEditor {
                 if !receivedText, let text = event.response.outputText {
                     onDelta(text)
                 }
-                throw Failure.interrupted
+                let failure = ReplyFailure(code: event.response.incompleteDetails?.reason?.rawValue)
+                throw failure == .requestFailed ? ReplyFailure.interrupted : failure
             case .failed(let event):
                 if let usage = event.response.usage { onUsage(usage.totalTokens) }
-                throw Failure.requestFailed
-            case .error:
-                throw Failure.requestFailed
+                throw ReplyFailure(code: event.response.error?.code.rawValue)
+            case .error(let event):
+                throw ReplyFailure(code: event.code, parameter: event.param)
             default:
                 break
             }
         }
         try Task.checkCancellation()
-        throw Failure.interrupted
+        throw ReplyFailure.interrupted
     }
 }

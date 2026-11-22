@@ -350,11 +350,12 @@ struct SupernovaTests {
             case 1:
                 append("Partial reply")
                 reportUsage(200)
-                throw ConversationEditor.Failure.interrupted
+                throw URLError(.networkConnectionLost)
             case 2:
                 append("Later reply")
             case 3:
-                throw ConversationEditor.Failure.requestFailed
+                let body = Data(#"{"error":{"message":"Quota exhausted","type":"insufficient_quota","code":"insufficient_quota"}}"#.utf8)
+                throw try JSONDecoder().decode(APIErrorResponse.self, from: body)
             default:
                 append("Recovered reply")
                 reportUsage(350)
@@ -368,6 +369,7 @@ struct SupernovaTests {
         #expect((fastBody as? [String: Any])?["service_tier"] as? String == "priority")
         #expect(thread.lastContextUsage == ContextWindowUsage(model: .gpt6_sol, totalTokens: 200))
         #expect(thread.transcript.last?.replyStatus == .interrupted)
+        #expect(thread.transcript.last?.replyFailure == .networkUnavailable)
         #expect(editor.text.contains("Partial reply"))
 
         editor.updateText(editor.text + "Later prompt")
@@ -382,6 +384,7 @@ struct SupernovaTests {
         let failedRetry = try #require(editor.retry(position: 0, model: .gpt6_sol, effort: .low))
         await failedRetry.value
         #expect(thread.transcript[1].replyStatus == .failed)
+        #expect(thread.transcript[1].replyFailure == .quotaExceeded)
         #expect(thread.transcript[1].text == "Partial reply")
         #expect(thread.lastContextUsage == ContextWindowUsage(model: .gpt6_sol, totalTokens: 200))
         let retry = try #require(editor.retry(position: 0, model: .gpt6_astra, effort: .low, fastMode: true))
@@ -396,6 +399,7 @@ struct SupernovaTests {
             "Original prompt", "Recovered reply", "Later prompt", "Later reply",
         ])
         #expect(thread.transcript[1].replyStatus == .completed)
+        #expect(thread.transcript[1].replyFailure == nil)
         #expect(thread.draft == "Keep this draft")
         #expect(editor.text == "Original prompt\n\nRecovered reply\n\nLater prompt\n\nLater reply\n\nKeep this draft")
     }
@@ -439,7 +443,7 @@ struct SupernovaTests {
         async throws
     {
         let editor = ConversationEditor { _, _, _ in
-            throw ConversationEditor.Failure.missingAPIKey
+            throw ReplyFailure.missingAPIKey
         }
         editor.updateText("  Keep this draft  ")
 
@@ -450,6 +454,46 @@ struct SupernovaTests {
         #expect(!editor.isWaitingForReply)
         #expect(editor.text == "  Keep this draft  ")
         #expect(editor.canSend)
+    }
+
+    @MainActor
+    @Test(arguments: [
+        ("invalid_api_key", ReplyFailure.authentication),
+        ("insufficient_permissions", .accessDenied),
+        ("model_not_found", .modelUnavailable),
+        ("credit_balance_exhausted", .quotaExceeded),
+        ("project_spend_limit_exceeded", .quotaExceeded),
+        ("rate_limit_exceeded", .rateLimited),
+        ("server_is_overloaded", .serviceUnavailable),
+        ("context_length_exceeded", .contextLimit),
+        ("max_output_tokens", .outputLimit),
+        ("content_filter", .contentFiltered),
+        ("unrecognized_code", .requestFailed),
+    ])
+    func responseErrorsUseSpecificCodes(code: String, expected: ReplyFailure) {
+        let error = APIError(message: "Example", type: "invalid_request_error", param: nil, code: code)
+        #expect(ReplyFailure(classifying: error) == expected)
+        #expect(ReplyFailure(code: code) == expected)
+    }
+
+    @MainActor
+    @Test func requestErrorsFallBackToParameterTypeOrHTTPStatus() throws {
+        #expect(ReplyFailure(code: nil, parameter: "service_tier") == .serviceTierUnavailable)
+        #expect(ReplyFailure(code: nil, type: "rate_limit_error") == .rateLimited)
+        #expect(ReplyFailure(code: "insufficient_quota", type: "rate_limit_error") == .quotaExceeded)
+        #expect(ReplyFailure(classifying: URLError(.timedOut)) == .timedOut)
+        #expect(ReplyFailure(classifying: URLError(.notConnectedToInternet)) == .networkUnavailable)
+
+        let url = try #require(URL(string: "https://api.openai.com/v1/responses"))
+        let response = try #require(HTTPURLResponse(
+            url: url, statusCode: 503, httpVersion: nil, headerFields: nil
+        ))
+        #expect(ReplyFailure(classifying: OpenAIError.statusError(
+            response: response, statusCode: response.statusCode
+        )) == .serviceUnavailable)
+        #expect(ReplyFailure(classifying: OpenAIError.statusError(
+            response: response, statusCode: 429
+        )) == .requestLimit)
     }
 
     @Test func openAIKeyPersistsAcrossStoresAndCanBeReplacedOrRemoved()

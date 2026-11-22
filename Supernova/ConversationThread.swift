@@ -13,6 +13,7 @@ struct ConversationTurn {
     let prompt: String
     var reply: String
     var status: ReplyStatus
+    var failure: ReplyFailure? = nil
 }
 
 @Model
@@ -46,13 +47,14 @@ final class ConversationThread {
         if let reply = messages.first(where: { $0.position == turn.position + 1 }) {
             reply.text = turn.reply
             reply.replyStatusValue = turn.status.rawValue
+            reply.replyFailureValue = turn.failure?.rawValue
         } else {
             messages.append(ConversationMessage(
                 role: .user, text: turn.prompt, position: turn.position
             ))
             messages.append(ConversationMessage(
                 role: .assistant, text: turn.reply, position: turn.position + 1,
-                replyStatusValue: turn.status.rawValue
+                replyStatusValue: turn.status.rawValue, replyFailureValue: turn.failure?.rawValue
             ))
             draft = ""
         }
@@ -76,16 +78,24 @@ final class ConversationMessage {
     var position: Int
     var thread: ConversationThread?
     var replyStatusValue: String?
+    var replyFailureValue: String?
 
-    init(role: Role, text: String, position: Int, replyStatusValue: String? = nil) {
+    init(
+        role: Role, text: String, position: Int, replyStatusValue: String? = nil,
+        replyFailureValue: String? = nil
+    ) {
         roleValue = role.rawValue
         self.text = text
         self.position = position
         self.replyStatusValue = replyStatusValue
+        self.replyFailureValue = replyFailureValue
     }
 
     var role: Role? { Role(rawValue: roleValue) }
     var replyStatus: ReplyStatus {
         replyStatusValue.flatMap(ReplyStatus.init(rawValue:)) ?? .completed
+    }
+    var replyFailure: ReplyFailure? {
+        replyFailureValue.flatMap(ReplyFailure.init(rawValue:))
     }
 }
