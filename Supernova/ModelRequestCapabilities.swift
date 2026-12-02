@@ -1,6 +1,38 @@
+import Foundation
 import OpenAI
 
+enum ConversationModel: Hashable {
+    case openAI(Model)
+    case ollama(String, host: URL)
+
+    var name: String {
+        switch self {
+        case .openAI(let model), .ollama(let model, _): model
+        }
+    }
+
+    var isOllama: Bool {
+        if case .ollama = self { return true }
+        return false
+    }
+
+    var supportedReasoningEfforts: [ModelSpec.ReasoningEffort] {
+        guard case .openAI(let model) = self else { return [] }
+        return model.supportedReasoningEfforts
+    }
+
+    var supportsFastMode: Bool {
+        guard case .openAI(let model) = self else { return false }
+        return model.supportsFastMode
+    }
+}
+
 extension Model {
+    var supportedReasoningEfforts: [ModelSpec.ReasoningEffort] {
+        guard let spec = ModelSpec.all.first(where: { $0.id == self }) else { return [] }
+        return ModelSpec.ReasoningEffort.allCases.filter(spec.reasoningEfforts.contains)
+    }
+
     var contextWindowSize: Int? {
         // Published context windows for the models in the current picker.
         switch self {

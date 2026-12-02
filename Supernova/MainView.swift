@@ -10,6 +10,9 @@ import SwiftData
 import SwiftUI
 
 struct MainView: View {
+    let connection: OpenAIConnection
+    let ollama: OllamaConnection
+
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ConversationThread.updatedAt, order: .reverse) private var threads: [ConversationThread]
     @State private var selectedThreadID: UUID?
@@ -21,13 +24,33 @@ struct MainView: View {
     @State private var proposedTitle = ""
     @State private var isSaveErrorPresented = false
 
-    @State private var currentModel: Model = .gpt6_sol
+    @State private var preferredModel: ConversationModel?
     @State private var currentFastModeEnabled = false
     @State private var currentThinkingEffort: ModelSpec.ReasoningEffort = .low
     @State private var isSettingsPresented = false
 
     private var selectedThread: ConversationThread? {
         threads.first { $0.id == selectedThreadID }
+    }
+
+    private var availableModels: [ConversationModel] {
+        connection.availableModels.map(ConversationModel.openAI) + ollama.availableModels
+    }
+
+    private var selectedModel: Binding<ConversationModel?> {
+        Binding(
+            get: {
+                let models = availableModels
+                if let preferredModel {
+                    return models.contains(preferredModel) ? preferredModel : nil
+                }
+                let defaultModel = ConversationModel.openAI(.gpt6_sol)
+                if models.contains(defaultModel) { return defaultModel }
+                if connection.status == .idle || connection.status == .checking { return nil }
+                return models.first
+            },
+            set: { if let model = $0 { preferredModel = model } }
+        )
     }
 
     var body: some View {
@@ -58,7 +81,9 @@ struct MainView: View {
             if let thread = selectedThread, let editor = editors[thread.id] {
                 ConversationDetailView(
                     editor: editor,
-                    currentModel: $currentModel,
+                    connection: connection,
+                    availableModels: availableModels,
+                    currentModel: selectedModel,
                     currentFastModeEnabled: $currentFastModeEnabled,
                     currentThinkingEffort: $currentThinkingEffort,
                     isSettingsPresented: $isSettingsPresented
@@ -102,8 +127,13 @@ struct MainView: View {
                 prepareEditor(for: nil)
             }
         }
+        .onChange(of: selectedModel.wrappedValue, initial: true) { _, model in
+            if preferredModel == nil, let model {
+                preferredModel = model
+            }
+        }
         .sheet(isPresented: $isSettingsPresented) {
-            SettingsView()
+            SettingsView(connection: connection, ollama: ollama)
         }
         .alert(
             "Rename Thread",
@@ -222,6 +252,6 @@ struct MainView: View {
 }
 
 #Preview {
-    MainView()
+    MainView(connection: OpenAIConnection(), ollama: OllamaConnection())
         .modelContainer(for: ConversationThread.self, inMemory: true)
 }

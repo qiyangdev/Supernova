@@ -21,6 +21,51 @@ import AppKit
 struct SupernovaTests {
 
     @MainActor
+    @Test func ollamaServerAcceptsAnOriginThatTheClientCanUse() {
+        #expect(OllamaConnection.serverURL(" HTTP://LOCALHOST:11434/ ")?.absoluteString
+            == "http://localhost:11434")
+        #expect(OllamaConnection.serverURL("http://[::1]:11434")?.absoluteString
+            == "http://[::1]:11434")
+        #expect(OllamaConnection.serverURL("https://ollama.example.com") != nil)
+        #expect(OllamaConnection.serverURL("http://localhost:11434/v1") == nil)
+        #expect(OllamaConnection.serverURL("http://user:secret@localhost:11434") == nil)
+        #expect(OllamaConnection.serverURL("http://localhost:65536") == nil)
+        #expect(OllamaConnection.serverURL("localhost:11434") == nil)
+    }
+
+    @MainActor
+    @Test func modelDiscoveryShowsOnlySupportedModelsForTheCurrentKey() async throws {
+        let connection = OpenAIConnection { key in
+            switch key {
+            case "first": [.gpt6_astra, .gpt6_astra, .computer_use_preview, "text-embedding-3-small"]
+            case "second": [.gpt6_luna]
+            default: throw ReplyFailure.authentication
+            }
+        }
+
+        let first = try #require(connection.refresh(for: "first"))
+        await first.value
+        #expect(connection.availableModels == [.gpt6_astra])
+        #expect(!Model.gpt6_astra.supportedReasoningEfforts.contains(.none))
+        #expect(Model.gpt6_luna.supportedReasoningEfforts.contains(.none))
+
+        let second = try #require(connection.refresh(for: "second"))
+        #expect(connection.availableModels.isEmpty)
+        await second.value
+        #expect(connection.availableModels == [.gpt6_luna])
+
+        let invalid = try #require(connection.refresh(for: "invalid"))
+        await invalid.value
+        #expect(connection.status == .failed(.authentication))
+        #expect(connection.availableModels.isEmpty)
+
+        let pending = try #require(connection.refresh(for: "first"))
+        connection.refresh(for: "")
+        await pending.value
+        #expect(connection.status == .missingKey)
+    }
+
+    @MainActor
     @Test func conversationsRestoreTheirDraftsAndRawMarkdownFromDisk() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -46,7 +91,7 @@ struct SupernovaTests {
             )
             editor.updateText("First prompt")
             #expect(first.draft == "First prompt")
-            let task = try #require(editor.send(model: .gpt6_sol, effort: .low))
+            let task = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
             await task.value
             #expect(first.draft.isEmpty)
             editor.updateText(editor.text + "First draft")
@@ -74,7 +119,7 @@ struct SupernovaTests {
         }
         #expect(editor.lastContextUsage?.fraction == 0.2)
         #expect(editor.text == "First prompt\n\nSaved heading\n\nSaved reply\n\nFirst draft")
-        let task = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let task = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         await task.value
         #expect(request?.serviceTier == .defaultTier)
         #expect(editor.lastContextUsage == first.lastContextUsage)
@@ -115,8 +160,8 @@ struct SupernovaTests {
         observedEditor = editor
 
         editor.updateText("Hello\n")
-        let first = try #require(editor.send(model: .gpt6_sol, effort: .low))
-        #expect(editor.send(model: .gpt6_sol, effort: .low) == nil)
+        let first = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
+        #expect(editor.send(model: .openAI(.gpt6_sol), effort: .low) == nil)
         await first.value
         #expect(editor.text == "Hello\n\nFirst reply\n\n")
         #expect(!editor.canSend)
@@ -129,7 +174,7 @@ struct SupernovaTests {
         #expect(editor.draftStartUTF16Offset == committedText.utf16.count)
 
         editor.updateText(editor.text + "Follow up")
-        let second = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let second = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         await second.value
         #expect(
             editor.text
@@ -185,7 +230,7 @@ struct SupernovaTests {
         }
         observedEditor = editor
         editor.updateText("# Plain prompt")
-        let first = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let first = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         await first.value
 
         #expect(
@@ -200,7 +245,7 @@ struct SupernovaTests {
         )
 
         editor.updateText(editor.text + "Next")
-        let second = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let second = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         await second.value
         #expect(editor.text.hasSuffix("\n\nNext\n\nDone\n\n"))
         #expect(
@@ -362,7 +407,7 @@ struct SupernovaTests {
             }
         }
         editor.updateText("Original prompt")
-        let first = try #require(editor.send(model: .gpt6_sol, effort: .low, fastMode: true))
+        let first = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low, fastMode: true))
         await first.value
         #expect(requests[0].serviceTier == .priority)
         let fastBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode(requests[0]))
@@ -373,7 +418,7 @@ struct SupernovaTests {
         #expect(editor.text.contains("Partial reply"))
 
         editor.updateText(editor.text + "Later prompt")
-        let later = try #require(editor.send(model: .gpt5_6_terra, effort: .low, fastMode: true))
+        let later = try #require(editor.send(model: .openAI(.gpt5_6_terra), effort: .low, fastMode: true))
         await later.value
         #expect(requests[1].serviceTier == .defaultTier)
         #expect(requests[1].input == .inputItemList([
@@ -381,13 +426,13 @@ struct SupernovaTests {
         ]))
         editor.updateText(editor.text + "Keep this draft")
 
-        let failedRetry = try #require(editor.retry(position: 0, model: .gpt6_sol, effort: .low))
+        let failedRetry = try #require(editor.retry(position: 0, model: .openAI(.gpt6_sol), effort: .low))
         await failedRetry.value
         #expect(thread.transcript[1].replyStatus == .failed)
         #expect(thread.transcript[1].replyFailure == .quotaExceeded)
         #expect(thread.transcript[1].text == "Partial reply")
         #expect(thread.lastContextUsage == ContextWindowUsage(model: .gpt6_sol, totalTokens: 200))
-        let retry = try #require(editor.retry(position: 0, model: .gpt6_astra, effort: .low, fastMode: true))
+        let retry = try #require(editor.retry(position: 0, model: .openAI(.gpt6_astra), effort: .low, fastMode: true))
         await retry.value
         #expect(requests[3].serviceTier == .priority)
         #expect(editor.lastContextUsage == ContextWindowUsage(model: .gpt6_astra, totalTokens: 350))
@@ -420,7 +465,7 @@ struct SupernovaTests {
         }
 
         editor.updateText("Stop this reply")
-        let first = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let first = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         var iterator = started.stream.makeAsyncIterator()
         await iterator.next()
         started.continuation.finish()
@@ -431,7 +476,7 @@ struct SupernovaTests {
         #expect(editor.text == "Stop this reply\n\n\u{FFFC}\n\n")
         #expect(!editor.canSend)
 
-        let retry = try #require(editor.retry(position: 0, model: .gpt6_sol, effort: .low))
+        let retry = try #require(editor.retry(position: 0, model: .openAI(.gpt6_sol), effort: .low))
         await retry.value
         #expect(saved.map(\.position) == [0, 0])
         #expect(saved.last?.status == .completed)
@@ -447,7 +492,7 @@ struct SupernovaTests {
         }
         editor.updateText("  Keep this draft  ")
 
-        let request = try #require(editor.send(model: .gpt6_sol, effort: .low))
+        let request = try #require(editor.send(model: .openAI(.gpt6_sol), effort: .low))
         await request.value
 
         #expect(editor.failure == .missingAPIKey)

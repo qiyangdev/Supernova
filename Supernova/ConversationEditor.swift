@@ -3,6 +3,18 @@ import Observation
 import OpenAI
 import SwiftUI
 
+enum ConversationPromptMessage {
+    case user(String)
+    case assistant(String)
+
+    var openAIInput: InputItem {
+        switch self {
+        case .user(let text): .inputMessage(.init(role: .user, content: .textInput(text)))
+        case .assistant(let text): .inputMessage(.init(role: .assistant, content: .textInput(text)))
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ConversationEditor {
@@ -88,7 +100,7 @@ final class ConversationEditor {
 
     @discardableResult
     func send(
-        model: Model, effort: ModelSpec.ReasoningEffort, fastMode: Bool = false
+        model: ConversationModel, effort: ModelSpec.ReasoningEffort, fastMode: Bool = false
     ) -> Task<Void, Never>? {
         guard canSend else { return nil }
         let turn = ConversationTurn(
@@ -104,7 +116,7 @@ final class ConversationEditor {
 
     @discardableResult
     func retry(
-        position: Int, model: Model, effort: ModelSpec.ReasoningEffort, fastMode: Bool = false
+        position: Int, model: ConversationModel, effort: ModelSpec.ReasoningEffort, fastMode: Bool = false
     ) -> Task<Void, Never>? {
         retryRequest = nil
         guard !isResponding,
@@ -124,29 +136,16 @@ final class ConversationEditor {
         to original: ConversationTurn,
         at index: Int,
         retry: Bool,
-        model: Model,
+        model: ConversationModel,
         effort: ModelSpec.ReasoningEffort,
         fastMode: Bool
     ) -> Task<Void, Never> {
-        var history: [InputItem] = []
+        var history: [ConversationPromptMessage] = []
         for item in turns[..<index] where item.turn.status == .completed {
-            history.append(.inputMessage(.init(role: .user, content: .textInput(item.turn.prompt))))
-            history.append(.inputMessage(.init(role: .assistant, content: .textInput(item.turn.reply))))
+            history.append(.user(item.turn.prompt))
+            history.append(.assistant(item.turn.reply))
         }
-        history.append(.inputMessage(.init(role: .user, content: .textInput(original.prompt))))
-
-        let spec = ModelSpec.all.first { $0.id == model }
-        let reasoning: Components.Schemas.Reasoning? =
-            spec?.reasoningEfforts.contains(effort) == true
-            ? .init(effort: .init(effort)) : nil
-        let query = CreateModelResponseQuery(
-            input: .inputItemList(history),
-            model: model,
-            reasoning: reasoning,
-            serviceTier: fastMode && model.supportsFastMode ? .priority : .defaultTier,
-            store: false,
-            stream: true
-        )
+        history.append(.user(original.prompt))
 
         let prefix = renderTurns(turns[..<index]) + AttributedString(original.prompt + "\n\n")
         let suffix = retry
@@ -183,7 +182,7 @@ final class ConversationEditor {
             var usage: ContextWindowUsage?
             do {
                 try Task.checkCancellation()
-                try await respond(query, { delta in
+                let onDelta: (String) -> Void = { delta in
                     guard !Task.isCancelled, !delta.isEmpty else { return }
                     reply.append(delta)
                     if formattedReply.characters.isEmpty {
@@ -197,10 +196,27 @@ final class ConversationEditor {
                         return attachment
                     }
                     self.document = prefix + formattedReply + suffix
-                }, { totalTokens in
-                    guard !Task.isCancelled else { return }
-                    usage = ContextWindowUsage(model: model, totalTokens: totalTokens)
-                })
+                }
+                switch model {
+                case .openAI(let id):
+                    let reasoning: Components.Schemas.Reasoning? =
+                        id.supportedReasoningEfforts.contains(effort)
+                        ? .init(effort: .init(effort)) : nil
+                    let query = CreateModelResponseQuery(
+                        input: .inputItemList(history.map(\.openAIInput)),
+                        model: id,
+                        reasoning: reasoning,
+                        serviceTier: fastMode && id.supportsFastMode ? .priority : .defaultTier,
+                        store: false,
+                        stream: true
+                    )
+                    try await respond(query, onDelta) { totalTokens in
+                        guard !Task.isCancelled else { return }
+                        usage = ContextWindowUsage(model: id, totalTokens: totalTokens)
+                    }
+                case .ollama(let id, let host):
+                    try await OllamaConnection.stream(host: host, model: id, history: history, onDelta: onDelta)
+                }
             } catch {
                 requestFailure = ReplyFailure(classifying: error)
             }

@@ -14,6 +14,7 @@ enum ReplyFailure: String, Error {
     case networkUnavailable
     case timedOut
     case serviceUnavailable
+    case ollamaUnavailable
     case contextLimit
     case outputLimit
     case contentFiltered

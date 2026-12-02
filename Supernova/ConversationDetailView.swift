@@ -3,12 +3,10 @@ import SwiftUI
 import SwiftUIIntrospect
 
 struct ConversationDetailView: View {
-    private static let availableModels = Model.allModels(
-        satisfying: .init(supportedEndpoints: [.chatCompletions, .responses])
-    ).sorted(by: >)
-
     let editor: ConversationEditor
-    @Binding var currentModel: Model
+    let connection: OpenAIConnection
+    let availableModels: [ConversationModel]
+    @Binding var currentModel: ConversationModel?
     @Binding var currentFastModeEnabled: Bool
     @Binding var currentThinkingEffort: ModelSpec.ReasoningEffort
     @Binding var isSettingsPresented: Bool
@@ -19,8 +17,12 @@ struct ConversationDetailView: View {
 
     @FocusState private var isInputFocused: Bool
 
+    private var supportedEfforts: [ModelSpec.ReasoningEffort] {
+        currentModel?.supportedReasoningEfforts ?? []
+    }
+
     private var fastModeHelp: Text {
-        currentModel.supportsFastMode
+        currentModel?.supportsFastMode == true
             ? Text("Request faster responses at a higher per-token price.")
             : Text("Fast Mode is unavailable for this model.")
     }
@@ -103,6 +105,11 @@ struct ConversationDetailView: View {
         }
         .onChange(of: editor.retryRequest) { _, position in
             guard let position else { return }
+            guard let currentModel else {
+                editor.retryRequest = nil
+                isSettingsPresented = true
+                return
+            }
             editor.retry(
                 position: position,
                 model: currentModel,
@@ -110,8 +117,12 @@ struct ConversationDetailView: View {
                 fastMode: currentFastModeEnabled
             )
         }
-        .onChange(of: currentModel) { _, model in
+        .onChange(of: currentModel, initial: true) { _, model in
+            guard let model else { return }
             if !model.supportsFastMode { currentFastModeEnabled = false }
+            if !supportedEfforts.contains(currentThinkingEffort) {
+                currentThinkingEffort = supportedEfforts.contains(.low) ? .low : supportedEfforts.first ?? .none
+            }
         }
         .onChange(of: editor.isResponding, initial: true) { _, isResponding in
             if isResponding {
@@ -143,7 +154,7 @@ struct ConversationDetailView: View {
             Button("Open Config") { isSettingsPresented = true }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Add your OpenAI API key in Config to send messages.")
+            Text("In Config, add an OpenAI API key or connect to an Ollama server.")
         }
         .toolbar {
             ToolbarItem {
@@ -180,12 +191,20 @@ struct ConversationDetailView: View {
 
     @ViewBuilder
     private var sessionControls: some View {
+        if currentModel?.isOllama != true {
+            openAIControls
+        }
+        modelPicker
+    }
+
+    @ViewBuilder
+    private var openAIControls: some View {
         ContextWindowUsageRing(usage: editor.lastContextUsage)
 
         Toggle(isOn: $currentFastModeEnabled) {
             Label("Fast Mode", systemImage: "hare")
         }
-        .disabled(!currentModel.supportsFastMode)
+        .disabled(currentModel?.supportsFastMode != true)
         .help(fastModeHelp)
         .accessibilityHint(fastModeHelp)
         .accessibilityIdentifier("fastMode")
@@ -196,7 +215,7 @@ struct ConversationDetailView: View {
                 selection: $currentThinkingEffort
             ) {
                 ForEach(
-                    ModelSpec.ReasoningEffort.allCases,
+                    supportedEfforts,
                     id: \.self
                 ) {
                     effort in
@@ -206,7 +225,7 @@ struct ConversationDetailView: View {
             }
         } label: {
             let isThinkingEnabled =
-                currentThinkingEffort != .none
+                supportedEfforts.contains(currentThinkingEffort) && currentThinkingEffort != .none
             Toggle(
                 "Thinking Effort",
                 systemImage: "brain",
@@ -214,22 +233,50 @@ struct ConversationDetailView: View {
             )
             .allowsHitTesting(false)
         }
+        .disabled(supportedEfforts.isEmpty)
         .accessibilityIdentifier("thinkingEffortMenu")
+    }
 
-        Menu {
-            Picker("Select Model", selection: $currentModel) {
-                ForEach(Self.availableModels, id: \.self) {
-                    model in
-                    Text(model)
-                        .tag(model)
+    @ViewBuilder
+    private var modelPicker: some View {
+        if !availableModels.isEmpty {
+            Menu {
+                Picker("Select Model", selection: $currentModel) {
+                    let openAIModels = availableModels.filter { !$0.isOllama }
+                    let ollamaModels = availableModels.filter(\.isOllama)
+                    if !openAIModels.isEmpty {
+                        Section("OpenAI") {
+                            modelOptions(openAIModels)
+                        }
+                    }
+                    if !ollamaModels.isEmpty {
+                        Section("Ollama") {
+                            modelOptions(ollamaModels)
+                        }
+                    }
+                }
+            } label: {
+                Label("Select Model", systemImage: "cpu")
+                if let currentModel {
+                    Text(currentModel.name)
                 }
             }
-        } label: {
-            Label("Select Model", systemImage: "cpu")
-            Text(currentModel)
+            .accessibilityValue(currentModel.map { Text($0.name) } ?? Text("No Model Selected"))
+            .accessibilityIdentifier("modelPicker")
+        } else {
+            Button("No Model Available", systemImage: "cpu") {
+                isSettingsPresented = true
+            }
+            .help("Open Config to check your connections and available models.")
+            .accessibilityIdentifier("modelPicker")
         }
-        .accessibilityValue(Text(currentModel))
-        .accessibilityIdentifier("modelPicker")
+    }
+
+    private func modelOptions(_ models: [ConversationModel]) -> some View {
+        ForEach(models, id: \.self) { model in
+            Text(model.name)
+                .tag(model)
+        }
     }
 
     private var sendItem: ToolbarItem<(), some View> {
@@ -245,19 +292,27 @@ struct ConversationDetailView: View {
             Button(role: .confirm) {
                 if isResponding {
                     editor.stop()
-                } else {
+                } else if let currentModel {
                     editor.send(
                         model: currentModel,
                         effort: currentThinkingEffort,
                         fastMode: currentFastModeEnabled
                     )
+                } else if connection.status == .missingKey {
+                    editor.failure = .missingAPIKey
+                } else {
+                    isSettingsPresented = true
                 }
             } label: {
                 Image(systemName: isResponding ? "stop.fill" : "paperplane")
                     .contentTransition(.symbolEffect(.replace))
                     .animation(.default, value: isResponding)
             }
-            .buttonStyle(.glassProminent)
+            #if os(visionOS)
+                .buttonStyle(.borderedProminent)
+            #else
+                .buttonStyle(.glassProminent)
+            #endif
             .buttonBorderShape(.circle)
             .controlSize(.large)
             .tint(isResponding ? .red : nil)

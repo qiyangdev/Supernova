@@ -14,7 +14,11 @@ final class SupernovaUITests: XCTestCase {
     @MainActor
     private func testApp() -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments += ["-ollamaServer", ""]
         app.launchEnvironment["SUPERNOVA_UI_TEST_STORE"] = storeID
+        app.launchEnvironment["SUPERNOVA_UI_TEST_KEYCHAIN_NAMESPACE"] = storeID
+        app.launchEnvironment["SUPERNOVA_UI_TEST_MODELS"] =
+            "gpt-6-sol,gpt-6-luna,gpt-6-astra,gpt-5.6-terra,text-embedding-3-small"
         return app
     }
 
@@ -30,6 +34,22 @@ final class SupernovaUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.tap()
         XCTAssertTrue(app.textViews["conversationEditor"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func connectFixtureKey(_ app: XCUIApplication) {
+        app.buttons["configButton"].tap()
+        let key = app.secureTextFields["openAIAPIKey"]
+        let test = app.buttons["testOpenAIConnection"]
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        XCTAssertTrue(test.exists)
+        XCTAssertFalse(test.isEnabled)
+        key.tap()
+        key.typeText("fixture-key")
+        XCTAssertTrue(test.isEnabled)
+        test.tap()
+        XCTAssertTrue(app.staticTexts["openAIConnectionSuccess"].waitForExistence(timeout: 5))
+        app.buttons["cancelSettings"].tap()
     }
 
     override func setUpWithError() throws {
@@ -267,6 +287,7 @@ final class SupernovaUITests: XCTestCase {
     func testModelPickerShowsAndChangesSelection() {
         let app = testApp()
         launchWithThread(app)
+        connectFixtureKey(app)
 
         let picker = app.buttons["modelPicker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
@@ -277,6 +298,8 @@ final class SupernovaUITests: XCTestCase {
         XCTAssertTrue(defaultModel.waitForExistence(timeout: 5))
         let model = app.buttons["gpt-6-luna"]
         XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["gpt-5.6-luna"].exists)
+        XCTAssertFalse(app.buttons["text-embedding-3-small"].exists)
         XCTAssertTrue(defaultModel.isSelected)
         XCTAssertFalse(model.isSelected)
         model.tap()
@@ -296,6 +319,7 @@ final class SupernovaUITests: XCTestCase {
     func testThinkingEffortCanSwitchBetweenNoneAndLow() {
         let app = testApp()
         launchWithThread(app)
+        connectFixtureKey(app)
 
         let menu = app.descendants(matching: .any)["thinkingEffortMenu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -308,6 +332,16 @@ final class SupernovaUITests: XCTestCase {
             option.tap()
             XCTAssertTrue(otherOption.waitForNonExistence(timeout: 5))
         }
+
+        menu.tap()
+        app.buttons["none"].tap()
+        app.buttons["modelPicker"].tap()
+        app.buttons["gpt-6-astra"].tap()
+        menu.tap()
+        XCTAssertTrue(otherOption.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["none"].exists)
+        XCTAssertFalse(app.buttons["minimal"].exists)
+        XCTAssertTrue(app.buttons["low"].isSelected)
     }
 
     @MainActor

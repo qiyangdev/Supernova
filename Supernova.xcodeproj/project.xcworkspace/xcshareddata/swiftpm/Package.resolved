@@ -1,6 +1,15 @@
 {
-  "originHash" : "4724b4389982e552fc817ebff3047726788c6ecc3a248c10b10952d5a8accc27",
+  "originHash" : "f3df0cd3f32184d728e4696416b1f9783ab34b9bb22d076cde63221a0bdb7c6a",
   "pins" : [
+    {
+      "identity" : "ollama-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mattt/ollama-swift.git",
+      "state" : {
+        "revision" : "139342c5fe3425d0d76ac8170349d507dc6f6a1c",
+        "version" : "1.9.3"
+      }
+    },
     {
       "identity" : "openai",
       "kind" : "remoteSourceControl",

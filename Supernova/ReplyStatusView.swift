@@ -41,6 +41,7 @@ struct ReplyStatusView: View {
         case .networkUnavailable: "Connection failed. Check your network."
         case .timedOut: "Request timed out. Try again."
         case .serviceUnavailable: "OpenAI is temporarily unavailable. Try again later."
+        case .ollamaUnavailable: "Ollama couldn’t process the request. Check the server and try again."
         case .contextLimit: "Request is too large. Shorten the conversation."
         case .outputLimit: "The reply reached its output limit."
         case .contentFiltered: "OpenAI stopped the reply due to a content filter."
