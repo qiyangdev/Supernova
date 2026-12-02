@@ -126,11 +126,17 @@ final class SupernovaUITests: XCTestCase {
         }
 
         func showSidebar() {
-            if !app.buttons["newThread"].isHittable {
-                actions.tap()
-                app.buttons["Show Threads"].tap()
+            let newThread = app.buttons["newThread"]
+            if !newThread.isHittable {
+                let showSidebar = app.buttons["Show Sidebar"]
+                if showSidebar.isHittable {
+                    showSidebar.tap()
+                } else {
+                    actions.tap()
+                    app.buttons["Show Threads"].tap()
+                }
             }
-            XCTAssertTrue(app.buttons["newThread"].waitForExistence(timeout: 5))
+            XCTAssertTrue(newThread.waitForExistence(timeout: 5))
         }
 
         func selectThread(_ title: String) {
